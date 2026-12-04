@@ -1,0 +1,246 @@
+# Guía de Instalación y Despliegue de Criptografía Híbrida (TLS 1.3 e IKEv2)
+
+Este documento detalla el procedimiento completo para instalar, configurar y desplegar un servidor web **NGINX (TLS 1.3)** y una pasarela VPN **strongSwan (IPsec / IKEv2)** utilizando esquemas de intercambio de claves híbridos (clásico + postcuántico), alineados con las recomendaciones de la guía **CCN-TEC 009 BP/37** del Centro Criptológico Nacional.
+
+## 1. Arquitectura y Requisitos Previos
+
+### 1.1. Matriz de Algoritmos Recomendados
+
+| Componente | Perfil Estándar (Rendimiento) | Perfil Conservador (LWE sin estructura) | 
+| ----- | ----- | ----- | 
+| **KEM Postcuántico** | `ML-KEM-768` / `ML-KEM-1024` (FIPS 203) | `FrodoKEM-640` / `FrodoKEM-976` (ISO/IEC 18033-2 AMD 2) | 
+| **Intercambio Clásico** | `X25519` / `ECDH P-384` | `X25519` / `ECDH P-384` | 
+| **Cifrado Simétrico y Hash** | `AES-256-GCM` + `SHA-384` | `AES-256-GCM` + `SHA-384` | 
+| **Estándares de Protocolo** | TLS 1.3 (`draft-ietf-tls-hybrid-design`), IKEv2 (`RFC 9370`) | TLS 1.3 (`oqs-provider`), IKEv2 (`RFC 9370` + `RFC 8784`) | 
+
+### 1.2. Requisitos del Sistema Base
+
+Se asume un entorno Linux basado en **Ubuntu 26.04 LTS** con privilegios de `root` o `sudo`.
+
+Actualice el sistema e instale las herramientas base de compilación y red:
+
+```
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y build-essential cmake ninja-build git pkg-config \
+    libssl-dev libpcre2-dev zlib1g-dev curl tcpdump
+
+```
+
+## 2. Despliegue del Servidor Web con TLS 1.3 Híbrido (NGINX + OpenSSL 3.5+)
+
+### 2.1. Verificación o Instalación de OpenSSL 3.5+
+
+OpenSSL 3.5 incorpora soporte nativo para **ML-KEM** en grupos híbridos TLS 1.3. Compruebe la versión instalada en su sistema:
+
+```
+openssl version
+openssl list -tls-groups | grep -iE "MLKEM"
+
+```
+
+Si su distribución ya dispone de OpenSSL 3.5+ y muestra grupos como `X25519MLKEM768` y `SecP384r1MLKEM1024`, puede pasar directamente a la sección **2.2**
+
+### 2.2. Instalación y Configuración de NGINX
+
+Instale NGINX (asegúrese de que esté enlazado con OpenSSL 3.5+ mediante `nginx -V 2>&1 | grep -i openssl`):
+
+```
+sudo apt install -y nginx
+
+```
+
+Edite `/etc/nginx/nginx.conf`. Es fundamental declarar `ssl_ecdh_curve` en el bloque `http` (o en el `default_server`), ya que OpenSSL negocia los grupos antes de procesar la extensión SNI:
+
+```
+http {
+    include       /etc/nginx/mime.types;
+    default_type  application/octet-stream;
+
+    # Forzar TLS 1.3 para garantizar el soporte de grupos híbridos PQC
+    ssl_protocols TLSv1.3;
+    ssl_prefer_server_ciphers off;
+
+    # --- PERFIL ESTÁNDAR (ML-KEM nativo + respaldo clásico) ---
+    ssl_ecdh_curve X25519MLKEM768:SecP384r1MLKEM1024:X25519:secp384r1;
+
+    # --- PERFIL CONSERVADOR (descomentar si usa oqs-provider con FrodoKEM) ---
+    # ssl_ecdh_curve p384_frodo976aes:x25519_frodo640aes:X25519MLKEM768:X25519;
+
+    server {
+        listen 443 ssl;
+        http2 on;
+        server_name portal.ejemplo.es;
+
+        ssl_certificate     /etc/ssl/certs/portal.fullchain.pem;
+        ssl_certificate_key /etc/ssl/private/portal.key;
+
+        location / {
+            root   /var/www/html;
+            index  index.html;
+        }
+    }
+}
+
+```
+
+Valide la sintaxis y reinicie el servicio:
+
+```
+sudo nginx -t
+sudo systemctl enable --now nginx
+sudo systemctl reload nginx
+
+```
+
+### 2.3. Verificación del Servidor Web TLS 1.3 Híbrido
+
+Ejecute una prueba de conexión forzando el grupo híbrido y compruebe que el *handshake* negocia el KEM postcuántico:
+
+```
+# Prueba para ML-KEM
+openssl s_client -connect portal.ejemplo.es:443 -servername portal.ejemplo.es \
+    -tls1_3 -groups X25519MLKEM768 </dev/null 2>/dev/null | grep -iE "Protocol|Cipher|group"
+
+# Prueba para FrodoKEM (si está habilitado)
+openssl s_client -connect portal.ejemplo.es:443 -servername portal.ejemplo.es \
+    -tls1_3 -groups p384_frodo976aes </dev/null 2>/dev/null | grep -iE "Protocol|Cipher|group"
+
+```
+
+**Resultado esperado:**
+
+```
+Protocol  : TLSv1.3
+Cipher    : TLS_AES_256_GCM_SHA384
+Negotiated TLS1.3 group: X25519MLKEM768
+
+```
+
+## 3. Despliegue de Túnel VPN IPsec / IKEv2 Híbrido (strongSwan)
+
+El despliegue VPN combina **RFC 9370** (múltiples intercambios de clave mediante mensajes `IKE_INTERMEDIATE`) con **RFC 8784** (mezcla de claves precompartidas postcuánticas o PPK) como capa adicional de defensa en profundidad.
+
+### 3.1. Instalación de strongSwan con Soporte PQC
+
+Instale `strongswan-swanctl` y los plugins de criptografía moderna (strongSwan 6.0+ incluye soporte nativo para ML-KEM mediante el plugin `ml` y soporte FrodoKEM mediante el plugin `frodo` o `oqs`):
+
+```
+sudo apt install -y strongswan-swanctl charon-systemd libstrongswan-extra-plugins
+
+```
+
+Verifique los plugins cargados y los algoritmos KEM disponibles:
+
+```
+sudo systemctl enable --now strongswan
+sudo swanctl --stats | grep -i "loaded plugins"
+sudo swanctl --list-algs | grep -iE "ML_KEM|FRODO"
+
+```
+
+> **Nota:** Si los paquetes de su distribución no incluyen los plugins `ml` o `frodo`, compile strongSwan desde el código fuente habilitando `--enable-ml` y `--enable-frodo` (o `--enable-oqs` si utiliza `liboqs`).
+
+### 3.2. Preparación de Certificados y Clave PPK (RFC 8784)
+
+1. Coloque los certificados de los extremos en `/etc/swanctl/x509/`, las claves privadas en `/etc/swanctl/private/` y el certificado de la CA en `/etc/swanctl/x509ca/`.
+
+2. Genere una clave precompartida postcuántica (PPK) de al menos 256 bits de entropía para compartirla por un canal seguro entre ambas pasarelas:
+
+```
+openssl rand -hex 32
+
+```
+
+### 3.3. Configuración de `/etc/swanctl/swanctl.conf`
+
+Configure la conexión en ambos extremos (ajustando las direcciones IP, certificados e identificadores locales/remotos). Es **imprescindible habilitar `fragmentation = yes` (RFC 7383)** para evitar la pérdida de paquetes UDP debido al tamaño de las claves públicas de ML-KEM y FrodoKEM.
+
+```
+connections {
+    vpn-pqc-site2site {
+        version = 2
+        local_addrs = 198.51.100.10
+        remote_addrs = 203.0.113.20
+
+        # Obligatorio para transportar claves públicas PQC sin descartes por MTU
+        fragmentation = yes
+
+        # Propuesta híbrida RFC 9370: AES-256-GCM + SHA-384 + X25519/ECP384 + ML-KEM
+        # Para perfil conservador FrodoKEM: sustituir ke1_mlkem768 por ke1_frodo976aes
+        proposals = aes256gcm16-prfsha384-x25519-ke1_mlkem768,aes256gcm16-prfsha384-ecp384-ke1_mlkem1024
+
+        # Capa adicional RFC 8784 (Post-quantum Preshared Key)
+        ppk_id = ppk-ccn-enlace01
+        ppk_required = yes
+
+        local {
+            auth = pubkey
+            certs = gw-madrid.crt
+            id = gw-madrid.ejemplo.es
+        }
+        remote {
+            auth = pubkey
+            id = gw-sevilla.ejemplo.es
+        }
+
+        children {
+            red-interna {
+                local_ts = 10.10.0.0/16
+                remote_ts = 10.20.0.0/16
+
+                # Incluir intercambio híbrido también en el rekeying de CHILD_SA (PFS)
+                esp_proposals = aes256gcm16-x25519-ke1_mlkem768
+                rekey_time = 1h
+                start_action = start
+            }
+        }
+    }
+}
+
+secrets {
+    ppk-enlace01 {
+        id = ppk-ccn-enlace01
+        # Sustituir por el valor hexadecimal generado con 'openssl rand -hex 32'
+        secret = 0x9f4a8c2e1b7d6f0a3c5e8b2d4f6a1c9e7b3d5f8a2c4e6b1d9f0a3c5e7b2d4f6a
+    }
+}
+
+```
+
+### 3.4. Carga de Configuración, Inicio y Verificación del Túnel
+
+Asegúrese de que el cortafuegos permite los puertos **UDP 500** (IKE), **UDP 4500** (NAT-T) y el protocolo **ESP (IP 50)**, y cargue la configuración:
+
+```
+sudo swanctl --load-all
+sudo swanctl --initiate --child red-interna
+
+```
+
+Inspeccione las asociaciones de seguridad activas y los registros del sistema:
+
+```
+sudo swanctl --list-sas
+sudo journalctl -u strongswan --no-pager -n 30 | grep -iE "KE1|ML_KEM|FRODO|PPK"
+
+```
+
+**Resultado esperado en `swanctl --list-sas`:**
+
+* Estado de la IKE_SA: `ESTABLISHED`
+
+* Algoritmos negociados: `AES_GCM_16-256/PRF_HMAC_SHA2_384/CURVE_25519/KE1_ML_KEM_768`
+
+* Registro de `charon`: `using PPK for PPK_ID 'ppk-ccn-enlace01'`
+
+## 4. Cripto-agilidad y Mantenimiento Operativo
+
+Para cumplir con los requisitos de cripto-agilidad y el calendario de transición del CCN (**pilotos híbridos hasta diciembre de 2026** y **migración de sistemas de riesgo alto hasta diciembre de 2030**):
+
+1. **Gestión desacoplada de algoritmos:** Mantenga la selección de algoritmos exclusivamente en los ficheros de configuración (`openssl.cnf`, `nginx.conf`, `swanctl.conf`) y automatice su despliegue mediante Ansible o Terraform para conmutar rápidamente entre `ML-KEM`, `FrodoKEM` o futuros estándares como `HQC-KEM`.
+
+2. **Pruebas de red y *middleboxes*:** Verifique el comportamiento de cortafuegos perimetrales, balanceadores L4/L7 y sistemas IDS/IPS ante paquetes `ClientHello` de mayor tamaño (\~2,2 KB con ML-KEM) y mensajes `IKE_INTERMEDIATE` fragmentados.
+
+3. **Inventario Criptográfico (CBOM):** Documente las versiones de OpenSSL, strongSwan, grupos híbridos activos y políticas de rotación de claves PPK y certificados en un repositorio centralizado.
+
+4. **Siguiente fase (Firmas Digitales):** Una vez consolidado el intercambio de claves híbrido frente a ataques *Harvest Now, Decrypt Later*, planifique la incorporación de certificados X.509 con firmas híbridas (ECDSA + ML-DSA) conforme los clientes y la PKI corporativa soporten dichos formatos.
