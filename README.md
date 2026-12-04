@@ -19,7 +19,7 @@ Se asume un entorno Linux basado en **Ubuntu 26.04 LTS** con privilegios de `roo
 
 Actualice el sistema e instale las herramientas base de compilación y red:
 
-```
+```bash
 sudo apt update && sudo apt upgrade -y
 sudo apt install -y build-essential cmake ninja-build git pkg-config \
     libssl-dev libpcre2-dev zlib1g-dev curl tcpdump
@@ -32,7 +32,7 @@ sudo apt install -y build-essential cmake ninja-build git pkg-config \
 
 OpenSSL 3.5 incorpora soporte nativo para **ML-KEM** en grupos híbridos TLS 1.3. Compruebe la versión instalada en su sistema:
 
-```
+```bash
 openssl version
 openssl list -tls-groups | grep -iE "MLKEM"
 
@@ -44,40 +44,53 @@ Si su distribución ya dispone de OpenSSL 3.5+ y muestra grupos como `X25519MLKE
 
 Instale NGINX (asegúrese de que esté enlazado con OpenSSL 3.5+ mediante `nginx -V 2>&1 | grep -i openssl`):
 
-```
+```bash
 sudo apt install -y nginx
 
 ```
 
-Edite `/etc/nginx/nginx.conf`. Es fundamental declarar `ssl_ecdh_curve` en el bloque `http` (o en el `default_server`), ya que OpenSSL negocia los grupos antes de procesar la extensión SNI:
+### 2.3 Gestión de certificados
 
+En este caso de prueba utilizaremos certificados autofirmados. Los creamos ejecutando lo siguiente:
+
+```bash
+sudo mkdir -p /etc/nginx/ssl
+
+sudo openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 \
+  -nodes -days 365 \
+  -keyout /etc/nginx/ssl/servidor.key \
+  -out /etc/nginx/ssl/servidor.crt \
+  -subj "/CN=192.168.1.50" \
+  -addext "subjectAltName=IP:192.168.1.50,IP:127.0.0.1,DNS:localhost"
+
+sudo chmod 600 /etc/nginx/ssl/servidor.key
 ```
-http {
-    include       /etc/nginx/mime.types;
-    default_type  application/octet-stream;
 
-    # Forzar TLS 1.3 para garantizar el soporte de grupos híbridos PQC
-    ssl_protocols TLSv1.3;
-    ssl_prefer_server_ciphers off;
+Modifica el archivo `/etc/nginx/nginx.conf` y edita o agrega las siguientes líneas:
 
-    # --- PERFIL ESTÁNDAR (ML-KEM nativo + respaldo clásico) ---
-    ssl_ecdh_curve X25519MLKEM768:SecP384r1MLKEM1024:X25519:secp384r1;
+```nano
+server_tokens off
+ssl_protocols TLSv1.3;
+ssl_prefer_server_ciphers off;
+ssl_ecdh_curve X25519MLKEM768:SecP384r1MLKEM1024:X25519:secp384r1;
+```
 
-    # --- PERFIL CONSERVADOR (descomentar si usa oqs-provider con FrodoKEM) ---
-    # ssl_ecdh_curve p384_frodo976aes:x25519_frodo640aes:X25519MLKEM768:X25519;
+Crea el archivo `/etc/nginx/conf.d/pqc.conf`. Es fundamental declarar `ssl_ecdh_curve` en el bloque `http` (o en el `default_server`), ya que OpenSSL negocia los grupos antes de procesar la extensión SNI:
 
-    server {
-        listen 443 ssl;
-        http2 on;
-        server_name portal.ejemplo.es;
+```nano
+server {
+    listen 443 ssl default_server;
+    http2 on;
+    server_name _;
 
-        ssl_certificate     /etc/ssl/certs/portal.fullchain.pem;
-        ssl_certificate_key /etc/ssl/private/portal.key;
+    ssl_certificate     /etc/nginx/ssl/servidor.crt;
+    ssl_certificate_key /etc/nginx/ssl/servidor.key;
 
-        location / {
-            root   /var/www/html;
-            index  index.html;
-        }
+    root /var/www/html;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ =404;
     }
 }
 
@@ -92,7 +105,7 @@ sudo systemctl reload nginx
 
 ```
 
-### 2.3. Verificación del Servidor Web TLS 1.3 Híbrido
+### 2.4. Verificación del Servidor Web TLS 1.3 Híbrido
 
 Ejecute una prueba de conexión forzando el grupo híbrido y compruebe que el *handshake* negocia el KEM postcuántico:
 
@@ -100,10 +113,6 @@ Ejecute una prueba de conexión forzando el grupo híbrido y compruebe que el *h
 # Prueba para ML-KEM
 openssl s_client -connect portal.ejemplo.es:443 -servername portal.ejemplo.es \
     -tls1_3 -groups X25519MLKEM768 </dev/null 2>/dev/null | grep -iE "Protocol|Cipher|group"
-
-# Prueba para FrodoKEM (si está habilitado)
-openssl s_client -connect portal.ejemplo.es:443 -servername portal.ejemplo.es \
-    -tls1_3 -groups p384_frodo976aes </dev/null 2>/dev/null | grep -iE "Protocol|Cipher|group"
 
 ```
 
