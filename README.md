@@ -193,7 +193,7 @@ openssl x509 -req -in gw2.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
 
 
 ```
-2. Coloque los certificados de los extremos en `/etc/swanctl/x509/`, las claves privadas en `/etc/swanctl/private/` y el certificado de la CA en `/etc/swanctl/x509ca/`.
+2. Coloque los certificados de los extremos en `/etc/swanctl/x509/`, las claves privadas en `/etc/swanctl/private/` y el certificado de la CA en `/etc/swanctl/x509ca/`. ( ca.crt en /etc/swanctl/x509ca/, gw1.crt en /etc/swanctl/x509/ y gw1.key (con chmod 600) en /etc/swanctl/private/ )
 
 3. Genere una clave precompartida postcuántica (PPK) de al menos 256 bits de entropía para compartirla por un canal seguro entre ambas pasarelas:
 
