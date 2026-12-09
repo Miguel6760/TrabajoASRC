@@ -260,7 +260,7 @@ Asegúrese de que el cortafuegos permite los puertos **UDP 500** (IKE), **UDP 45
 
 ```
 sudo swanctl --load-all
-sudo swanctl --initiate --child red-interna
+sudo swanctl --initiate --child trafico-cifrado
 
 ```
 
