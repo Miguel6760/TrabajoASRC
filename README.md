@@ -185,7 +185,7 @@ openssl x509 -req -in gw1.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
 # Genera el certificado y la clave para el Extremo 2
 openssl req -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 \
   -nodes -keyout gw2.key -out gw2.csr \
-  -subj "/CN=192.168.1.20"
+  -subj "/CN=192.168.56.26"
 
 openssl x509 -req -in gw2.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
   -out gw2.crt -days 365 \
