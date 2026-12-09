@@ -148,13 +148,54 @@ sudo swanctl --list-algs | grep -iE "ML_KEM|FRODO"
 
 ```
 
+Permitimos en el firewall los puertos de negociación IKEv2 y el protocolo ESP en ambos equipos:
+
+```bash
+sudo ufw allow 500/udp
+sudo ufw allow 4500/udp
+```
+
 > **Nota:** Si los paquetes de su distribución no incluyen los plugins `ml` o `frodo`, compile strongSwan desde el código fuente habilitando `--enable-ml` y `--enable-frodo` (o `--enable-oqs` si utiliza `liboqs`).
 
 ### 3.2. Preparación de Certificados y Clave PPK (RFC 8784)
 
-1. Coloque los certificados de los extremos en `/etc/swanctl/x509/`, las claves privadas en `/etc/swanctl/private/` y el certificado de la CA en `/etc/swanctl/x509ca/`.
+1. Generamos los certificados para la encriptación del tunel:
 
-2. Genere una clave precompartida postcuántica (PPK) de al menos 256 bits de entropía para compartirla por un canal seguro entre ambas pasarelas:
+```bash
+
+# Genera la CA raíz privada
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 \
+  -nodes -days 1825 \
+  -keyout ca.key -out ca.crt \
+  -subj "/CN=VPN-PQC-Root-CA" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,keyCertSign,cRLSign"
+
+
+# Genera el certificado y la clave para el Extremo 1
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 \
+  -nodes -keyout gw1.key -out gw1.csr \
+  -subj "/CN=192.168.56.25"
+
+openssl x509 -req -in gw1.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out gw1.crt -days 365 \
+  -extfile <(printf "subjectAltName=IP:192.168.1.10\nextendedKeyUsage=serverAuth,clientAuth\nkeyUsage=critical,digitalSignature")
+
+
+# Genera el certificado y la clave para el Extremo 2
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 \
+  -nodes -keyout gw2.key -out gw2.csr \
+  -subj "/CN=192.168.1.20"
+
+openssl x509 -req -in gw2.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+  -out gw2.crt -days 365 \
+  -extfile <(printf "subjectAltName=IP:192.168.1.20\nextendedKeyUsage=serverAuth,clientAuth\nkeyUsage=critical,digitalSignature")
+
+
+```
+2. Coloque los certificados de los extremos en `/etc/swanctl/x509/`, las claves privadas en `/etc/swanctl/private/` y el certificado de la CA en `/etc/swanctl/x509ca/`.
+
+3. Genere una clave precompartida postcuántica (PPK) de al menos 256 bits de entropía para compartirla por un canal seguro entre ambas pasarelas:
 
 ```
 openssl rand -hex 32
