@@ -208,51 +208,47 @@ Configure la conexión en ambos extremos (ajustando las direcciones IP, certific
 
 ```
 connections {
-    vpn-pqc-site2site {
+    tunel-pqc {
         version = 2
-        local_addrs = 198.51.100.10
-        remote_addrs = 203.0.113.20
+        local_addrs = 192.168.1.50
+        remote_addrs = 192.168.1.60
 
-        # Obligatorio para transportar claves públicas PQC sin descartes por MTU
+        # Obligatorio para fragmentar paquetes UDP con claves ML-KEM
         fragmentation = yes
 
-        # Propuesta híbrida RFC 9370: AES-256-GCM + SHA-384 + X25519/ECP384 + ML-KEM
-        # Para perfil conservador FrodoKEM: sustituir ke1_mlkem768 por ke1_frodo976aes
-        proposals = aes256gcm16-prfsha384-x25519-ke1_mlkem768,aes256gcm16-prfsha384-ecp384-ke1_mlkem1024
+        # Propuesta híbrida RFC 9370: AES-256-GCM + SHA-384 + X25519 + ML-KEM-768
+        proposals = aes256gcm16-prfsha384-x25519-ke1_mlkem768
 
-        # Capa adicional RFC 8784 (Post-quantum Preshared Key)
-        ppk_id = ppk-ccn-enlace01
+        # Defensa en profundidad RFC 8784 (PPK)
+        ppk_id = ppk-enlace-01
         ppk_required = yes
 
         local {
             auth = pubkey
-            certs = gw-madrid.crt
-            id = gw-madrid.ejemplo.es
+            certs = gw1.crt
+            id = 192.168.1.50
         }
         remote {
             auth = pubkey
-            id = gw-sevilla.ejemplo.es
+            id = 192.168.1.60
         }
 
         children {
-            red-interna {
-                local_ts = 10.10.0.0/16
-                remote_ts = 10.20.0.0/16
-
-                # Incluir intercambio híbrido también en el rekeying de CHILD_SA (PFS)
+            trafico-cifrado {
+                local_ts = 192.168.1.50/32
+                remote_ts = 192.168.1.60/32
                 esp_proposals = aes256gcm16-x25519-ke1_mlkem768
                 rekey_time = 1h
-                start_action = start
+                start_action = trap
             }
         }
     }
 }
 
 secrets {
-    ppk-enlace01 {
-        id = ppk-ccn-enlace01
-        # Sustituir por el valor hexadecimal generado con 'openssl rand -hex 32'
-        secret = 0x9f4a8c2e1b7d6f0a3c5e8b2d4f6a1c9e7b3d5f8a2c4e6b1d9f0a3c5e7b2d4f6a
+    ppk-01 {
+        id = ppk-enlace-01
+        secret = 0xPEGA_AQUI_TU_CLAVE_HEXADECIMAL_DE_64_CARACTERES
     }
 }
 
